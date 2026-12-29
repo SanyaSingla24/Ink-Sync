@@ -1,7 +1,7 @@
 import {
   PenTool, Eraser, Minus, Square, Circle, ArrowUpRight, Type, Hand,
   Undo2, Redo2, Trash2, MousePointer2, StickyNote, Triangle, Diamond,
-  Star, RectangleHorizontal, PaintBucket, Lock,
+  Star, RectangleHorizontal, PaintBucket, Lock, Crosshair,
 } from 'lucide-react';
 
 const COLORS = ['#1e293b', '#ef4444', '#3b82f6', '#22c55e', '#f59e0b', '#a855f7'];
@@ -24,7 +24,7 @@ const Divider = () => <div className="w-px h-6 bg-slate-200 mx-1 shrink-0" />;
 
 const Toolbar = ({
   tool, setTool, color, setColor, lineWidth, setLineWidth,
-  fill, setFill, onUndo, onRedo, onClear, onDeleteSelected, hasSelection,
+  fill, setFill, onUndo, onRedo, canUndo = true, canRedo = true, onClear, onDeleteSelected, hasSelection,
   isReadOnly = false, isCreator = false,
 }) => {
   if (isReadOnly && !isCreator) {
@@ -45,6 +45,7 @@ const Toolbar = ({
     <ToolButton active={tool === 'hand'} onClick={() => setTool('hand')} title="Pan canvas (H)"><Hand className="w-4 h-4" /></ToolButton>
     <ToolButton active={tool === 'pen'} onClick={() => setTool('pen')} title="Pen (P)"><PenTool className="w-4 h-4" /></ToolButton>
     <ToolButton active={tool === 'eraser'} onClick={() => setTool('eraser')} title="Eraser (E)"><Eraser className="w-4 h-4" /></ToolButton>
+    <ToolButton active={tool === 'laser'} onClick={() => setTool('laser')} title="Laser pointer (L)"><Crosshair className="w-4 h-4 text-red-500" /></ToolButton>
 
     <Divider />
 
@@ -79,8 +80,8 @@ const Toolbar = ({
 
     <Divider />
 
-    <ToolButton onClick={onUndo} title="Undo (Ctrl+Z)"><Undo2 className="w-4 h-4" /></ToolButton>
-    <ToolButton onClick={onRedo} title="Redo (Ctrl+Shift+Z)"><Redo2 className="w-4 h-4" /></ToolButton>
+    <ToolButton onClick={onUndo} disabled={!canUndo} title="Undo (Ctrl+Z)"><Undo2 className="w-4 h-4" /></ToolButton>
+    <ToolButton onClick={onRedo} disabled={!canRedo} title="Redo (Ctrl+Shift+Z)"><Redo2 className="w-4 h-4" /></ToolButton>
     {hasSelection && (
       <ToolButton onClick={onDeleteSelected} title="Delete selected (Del)" danger><Trash2 className="w-4 h-4" /></ToolButton>
     )}

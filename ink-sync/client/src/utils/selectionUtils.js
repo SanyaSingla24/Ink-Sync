@@ -1,8 +1,8 @@
-import { getOpBounds, getCenter } from './drawingUtils';
+import { getOpBounds, getLocalBounds, getCenter } from './drawingUtils';
 
 export const getRotateHandlePos = (op, zoom) => {
   const c = getCenter(op);
-  const bounds = getOpBounds(op);
+  const bounds = getLocalBounds(op);
   const rotation = op.rotation || 0;
   const topHalfHeight = (bounds.maxY - bounds.minY) / 2;
   const handleOffset = topHalfHeight + 25 / zoom;
@@ -17,7 +17,7 @@ export const getRotateHandlePos = (op, zoom) => {
 
 export const getRotateHandleAnchor = (op) => {
   const c = getCenter(op);
-  const bounds = getOpBounds(op);
+  const bounds = getLocalBounds(op);
   const rotation = op.rotation || 0;
   const topHalfHeight = (bounds.maxY - bounds.minY) / 2;
 
@@ -33,7 +33,7 @@ export const getHandleAtPoint = (op, point, zoom) => {
   if (!op || op.type === 'clear' || op.locked) return null;
 
   const threshold = 8 / zoom;
-  const bounds = getOpBounds(op);
+  const bounds = getLocalBounds(op);
   const rotation = op.rotation || 0;
   const c = getCenter(op);
 
@@ -212,9 +212,11 @@ export const applyResize = (op, snapshot, startBounds, handle, point, shiftKey =
   });
 
   // Update size properties (for sticky notes, text, etc.)
-  if (op.width) op.width = snapshot.width * sx;
-  if (op.height) op.height = snapshot.height * sy;
-  if (op.fontSize) op.fontSize = Math.max(8, snapshot.fontSize * Math.min(sx, sy));
+  if (op.width) op.width = Math.max(60, snapshot.width * sx);
+  if (op.height) op.height = Math.max(60, snapshot.height * sy);
+  if (op.type === 'text' && op.fontSize) {
+    op.fontSize = Math.max(8, snapshot.fontSize * Math.min(sx, sy));
+  }
 
   // Preserve rotation
   op.rotation = snapshot.rotation;
@@ -226,7 +228,7 @@ export const drawSelection = (ctx, ops, zoom) => {
 
   for (const op of ops) {
     if (op.type === 'clear') continue;
-    const bounds = getOpBounds(op);
+    const bounds = getLocalBounds(op);
     const rotation = op.rotation || 0;
     const c = getCenter(op);
 

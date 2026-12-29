@@ -20,8 +20,8 @@ const ScreenShareOverlay = ({
   const [windowState, setWindowState] = useState('normal');
 
   // Position & size for the draggable/resizable floating window
-  const [position, setPosition] = useState({ x: 20, y: 80 });
-  const [size, setSize] = useState({ width: 480, height: 300 });
+  const [position, setPosition] = useState({ x: 20, y: 120 });
+  const [size, setSize] = useState({ width: 420, height: 260 });
   const [isDragging, setIsDragging] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
 
@@ -53,9 +53,11 @@ const ScreenShareOverlay = ({
     const onMouseMove = (moveEvent) => {
       const dx = moveEvent.clientX - dragRef.current.startX;
       const dy = moveEvent.clientY - dragRef.current.startY;
+      const maxX = Math.max(0, window.innerWidth - 160);
+      const maxY = Math.max(56, window.innerHeight - 60);
       setPosition({
-        x: Math.max(0, dragRef.current.origX + dx),
-        y: Math.max(0, dragRef.current.origY + dy),
+        x: Math.min(maxX, Math.max(0, dragRef.current.origX + dx)),
+        y: Math.min(maxY, Math.max(56, dragRef.current.origY + dy)),
       });
     };
 
@@ -110,7 +112,7 @@ const ScreenShareOverlay = ({
         left: 0,
         right: 0,
         bottom: 0,
-        zIndex: 45,
+        zIndex: 35,
         width: 'auto',
         height: 'auto',
       };
@@ -161,7 +163,10 @@ const ScreenShareOverlay = ({
             LIVE
           </span>
         </div>
-        <div className="flex items-center gap-0.5">
+        <div
+          className="flex items-center gap-0.5"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
           {/* Minimize */}
           <button
             onClick={() => setWindowState(windowState === 'minimized' ? 'normal' : 'minimized')}

@@ -16,6 +16,7 @@ const operationSchema = new mongoose.Schema({
   width: Number,
   height: Number,
   locked: Boolean,
+  rotation: { type: Number, default: 0 },
   timestamp: Date,
   sequence: Number, // Server-assigned order
 }, { _id: false });

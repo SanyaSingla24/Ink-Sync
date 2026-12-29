@@ -11,7 +11,7 @@ const authorizedUsers = new Map();
 const lockedRooms = new Map();
 // roomId -> Set of userId that are hard-muted by creator
 const hardMutedUsers = new Map();
-// roomId -> Set of userIds currently in the video call
+// roomId -> Map(userId -> { userName, micOn, camOn }) currently in the video call
 const videoCallUsers = new Map();
 // roomId -> { userId, userName } of current screen sharer (only one at a time)
 const activeScreenShares = new Map();
@@ -106,11 +106,18 @@ module.exports = (io) => {
       const isLocked = !!lockedRooms.get(roomId);
 
       // Include video call state in join response
-      const videoUsers = Array.from(videoCallUsers.get(roomId) || []);
+      const videoUsersMap = videoCallUsers.get(roomId);
+      const videoUsers = Array.from(videoUsersMap?.keys() || []);
+      const videoParticipants = Array.from(videoUsersMap?.entries() || []).map(([id, info]) => ({
+        userId: id,
+        userName: info?.userName || 'User',
+        micOn: info?.micOn ?? true,
+        camOn: info?.camOn ?? true,
+      }));
       const hardMuted = Array.from(hardMutedUsers.get(roomId) || []);
       const screenShare = activeScreenShares.get(roomId) || null;
 
-      socket.emit('room-joined', { participants, userId, isCreator, isLocked, videoUsers, hardMuted, screenShare });
+      socket.emit('room-joined', { participants, userId, isCreator, isLocked, videoUsers, videoParticipants, hardMuted, screenShare });
       socket.to(roomId).emit('user-joined', { userId, userName, participants });
       
       // If creator joined, also send any pending requests
@@ -319,6 +326,18 @@ module.exports = (io) => {
       });
     });
 
+    // ---------- LASER POINTER (ephemeral relay only, never persisted) ----------
+    socket.on('laser:move', (data) => {
+      if (!data?.roomId || !requireAuth(socket, data.roomId)) return;
+      socket.to(data.roomId).emit('laser:move', {
+        x: data.x,
+        y: data.y,
+        userId: socket.data.userId,
+        userName: socket.data.userName,
+        active: data.active !== false,
+      });
+    });
+
     // ---------- CHAT (persisted, require auth) ----------
     socket.on('chat:send', async (data) => {
       if (!data?.roomId || !requireAuth(socket, data.roomId)) return;
@@ -417,8 +436,21 @@ module.exports = (io) => {
     // User joins the video call
     socket.on('video:join', ({ roomId, userId, userName, micOn, camOn }) => {
       if (!requireAuth(socket, roomId)) return;
-      if (!videoCallUsers.has(roomId)) videoCallUsers.set(roomId, new Set());
-      videoCallUsers.get(roomId).add(userId);
+      if (!videoCallUsers.has(roomId)) videoCallUsers.set(roomId, new Map());
+      const roomVideoMap = videoCallUsers.get(roomId);
+
+      // Send existing callers' state to the joining user so tiles show accurate names/mic/cam immediately
+      const existingCallers = Array.from(roomVideoMap.entries())
+        .filter(([id]) => id !== userId)
+        .map(([id, info]) => ({
+          userId: id,
+          userName: info?.userName || 'User',
+          micOn: info?.micOn ?? true,
+          camOn: info?.camOn ?? true,
+        }));
+      socket.emit('video:existing-users', { callers: existingCallers });
+
+      roomVideoMap.set(userId, { userName, micOn: !!micOn, camOn: !!camOn });
 
       // Send the current hard-muted state to the joining user
       const isHardMuted = hardMutedUsers.get(roomId)?.has(userId) || false;
@@ -428,9 +460,9 @@ module.exports = (io) => {
       io.to(roomId).emit('video:user-joined', {
         userId,
         userName,
-        micOn,
-        camOn,
-        videoUsers: Array.from(videoCallUsers.get(roomId)),
+        micOn: !!micOn,
+        camOn: !!camOn,
+        videoUsers: Array.from(roomVideoMap.keys()),
       });
       console.log(`🎥 ${userName} joined video in ${roomId}`);
     });
@@ -456,7 +488,7 @@ module.exports = (io) => {
       io.to(roomId).emit('video:user-left', {
         userId,
         userName,
-        videoUsers: Array.from(videoCallUsers.get(roomId) || []),
+        videoUsers: Array.from(videoCallUsers.get(roomId)?.keys() || []),
       });
       console.log(`🎥 ${userName} left video in ${roomId}`);
     });
@@ -500,15 +532,15 @@ module.exports = (io) => {
     });
 
     // Screen share start
-    socket.on('video:screen-share-start', ({ roomId, userId, userName }) => {
+    socket.on('video:screen-share-start', ({ roomId, userId, userName, streamId }) => {
       if (!requireAuth(socket, roomId)) return;
       // Only one screen share at a time
       const existing = activeScreenShares.get(roomId);
       if (existing && existing.userId !== userId) {
         return socket.emit('video:screen-share-error', { message: 'Someone is already sharing their screen' });
       }
-      activeScreenShares.set(roomId, { userId, userName });
-      io.to(roomId).emit('video:screen-share-started', { userId, userName });
+      activeScreenShares.set(roomId, { userId, userName, streamId: streamId || null });
+      io.to(roomId).emit('video:screen-share-started', { userId, userName, streamId: streamId || null });
       console.log(`🖥️ ${userName} started screen share in ${roomId}`);
     });
 
@@ -523,9 +555,14 @@ module.exports = (io) => {
       console.log(`🖥️ ${userId} stopped screen share in ${roomId}`);
     });
 
-    // Video call mic/camera toggle (relay to all)
+    // Video call mic/camera toggle (relay to all and update server state)
     socket.on('video:media-toggle', ({ roomId, userId, micOn, camOn }) => {
       if (!requireAuth(socket, roomId)) return;
+      const roomVideoMap = videoCallUsers.get(roomId);
+      if (roomVideoMap?.has(userId)) {
+        const existing = roomVideoMap.get(userId);
+        roomVideoMap.set(userId, { ...existing, micOn: !!micOn, camOn: !!camOn });
+      }
       socket.to(roomId).emit('video:media-toggled', { userId, micOn, camOn });
     });
 
@@ -554,7 +591,7 @@ function handleLeave(socket, io, roomId, userId) {
     if (roomVideoUsers.size === 0) videoCallUsers.delete(roomId);
     io.to(roomId).emit('video:user-left', {
       userId,
-      videoUsers: Array.from(videoCallUsers.get(roomId) || []),
+      videoUsers: Array.from(videoCallUsers.get(roomId)?.keys() || []),
     });
   }
   const roomHardMuted = hardMutedUsers.get(roomId);

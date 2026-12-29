@@ -1,5 +1,5 @@
 import { useRef, useEffect, useCallback } from 'react';
-import { Mic, MicOff, Video, VideoOff, Crown } from 'lucide-react';
+import { Mic, MicOff, Video, VideoOff, Crown, Pin, PinOff, Loader2, WifiOff } from 'lucide-react';
 
 const VideoTile = ({
   stream,
@@ -10,13 +10,22 @@ const VideoTile = ({
   isCreator = false,
   isHardMuted = false,
   isRoomCreator = false,
+  isSpeaking = false,
+  connectionState = null,
+  isPinned = false,
+  onTogglePin,
   userId,
   onHardMute,
   onUnmuteAllow,
 }) => {
   const videoRef = useRef(null);
 
-  const showVideo = Boolean(stream && !isCameraOff && stream.getVideoTracks().length > 0);
+  const videoTracks = stream?.getVideoTracks() || [];
+  const showVideo = Boolean(
+    stream &&
+    !isCameraOff &&
+    videoTracks.some((track) => track.readyState === 'live')
+  );
 
   // Attach stream and play whenever stream or showVideo changes
   const attachStream = useCallback(() => {
@@ -27,9 +36,11 @@ const VideoTile = ({
       video.srcObject = stream;
     }
     if (showVideo) {
-      video.play().catch(() => { });
+      video.play().catch((err) => {
+        console.warn('Video autoplay prevented for', userName, err);
+      });
     }
-  }, [stream, showVideo]);
+  }, [stream, showVideo, userName]);
 
   useEffect(() => {
     attachStream();
@@ -43,22 +54,35 @@ const VideoTile = ({
         el.srcObject = stream;
       }
       if (showVideo) {
-        el.play().catch(() => { });
+        el.play().catch((err) => {
+          console.warn('Video autoplay prevented for', userName, err);
+        });
       }
     }
-  }, [stream, showVideo]);
+  }, [stream, showVideo, userName]);
 
   const initials = userName?.charAt(0)?.toUpperCase() || '?';
 
+  const isConnecting = !isLocal && (connectionState === 'new' || connectionState === 'connecting');
+  const isReconnecting = !isLocal && connectionState === 'disconnected';
+
   return (
-    <div className="relative group rounded-xl overflow-hidden bg-slate-800 aspect-video flex items-center justify-center shadow-lg border border-slate-700/50">
+    <div
+      className={`relative group rounded-xl overflow-hidden bg-slate-800 aspect-video flex items-center justify-center shadow-lg transition-all duration-200 border ${
+        isSpeaking && !isMuted && !isHardMuted
+          ? 'border-emerald-400 ring-2 ring-emerald-400/70 shadow-emerald-500/20'
+          : isPinned
+            ? 'border-indigo-400 ring-1 ring-indigo-400/50'
+            : 'border-slate-700/50'
+      }`}
+    >
       {/* Video — always kept in DOM to preserve srcObject across camera toggles */}
       <video
         ref={setVideoRef}
         autoPlay
         playsInline
         muted={isLocal}
-        className={`w-full h-full object-cover ${showVideo ? 'block' : 'hidden'}`}
+        className={`w-full h-full object-cover ${isLocal ? 'scale-x-[-1]' : ''} ${showVideo ? 'block' : 'hidden'}`}
       />
 
       {/* Avatar placeholder shown when camera is off */}
@@ -102,17 +126,45 @@ const VideoTile = ({
         </div>
       </div>
 
+      {/* Connection state indicator for remote peers */}
+      {(isConnecting || isReconnecting) && (
+        <div className={`absolute top-2 left-2 px-2 py-0.5 text-white text-[10px] font-medium rounded-full flex items-center gap-1 backdrop-blur-sm ${
+          isReconnecting ? 'bg-amber-600/85' : 'bg-slate-900/75'
+        }`}>
+          {isReconnecting ? (
+            <>
+              <WifiOff className="w-2.5 h-2.5" /> Reconnecting…
+            </>
+          ) : (
+            <>
+              <Loader2 className="w-2.5 h-2.5 animate-spin" /> Connecting…
+            </>
+          )}
+        </div>
+      )}
+
       {/* Hard-mute indicator */}
       {isHardMuted && !isLocal && (
-        <div className="absolute top-2 left-2 px-1.5 py-0.5 bg-red-500/90 text-white text-[10px] font-semibold rounded-full flex items-center gap-1">
+        <div className={`absolute ${isConnecting || isReconnecting ? 'top-8' : 'top-2'} left-2 px-1.5 py-0.5 bg-red-500/90 text-white text-[10px] font-semibold rounded-full flex items-center gap-1`}>
           <MicOff className="w-2.5 h-2.5" /> Muted by host
         </div>
       )}
 
-      {/* Creator controls over participants (not self) */}
-      {isRoomCreator && !isLocal && !isCreator && (
-        <div className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity flex gap-1">
-          {isHardMuted ? (
+      {/* Hover action controls (pin + creator mute) */}
+      <div className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity flex gap-1">
+        {onTogglePin && (
+          <button
+            onClick={() => onTogglePin(userId)}
+            className={`p-1.5 text-white rounded-lg shadow-lg transition ${
+              isPinned ? 'bg-indigo-600 hover:bg-indigo-500' : 'bg-slate-900/75 hover:bg-slate-800'
+            }`}
+            title={isPinned ? 'Unpin video' : 'Pin video'}
+          >
+            {isPinned ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
+          </button>
+        )}
+        {isRoomCreator && !isLocal && !isCreator && (
+          isHardMuted ? (
             <button
               onClick={() => onUnmuteAllow?.(userId)}
               className="px-2 py-1 bg-green-600 hover:bg-green-700 text-white text-[10px] font-semibold rounded-lg shadow-lg transition"
@@ -128,9 +180,9 @@ const VideoTile = ({
             >
               Mute
             </button>
-          )}
-        </div>
-      )}
+          )
+        )}
+      </div>
     </div>
   );
 };

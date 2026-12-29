@@ -176,11 +176,12 @@ router.post('/generate', protect, async (req, res) => {
 
     const genAI = new GoogleGenerativeAI(apiKey);
 
-    // Supported modern models list in priority order
+    // Valid Google Gemini model IDs in priority order
     const candidateModels = [
-      'gemini-3.5-flash-lite',
       'gemini-2.5-flash',
-      'gemini-3.8-flash',
+      'gemini-2.5-flash-lite',
+      'gemini-2.0-flash',
+      'gemini-1.5-flash',
     ];
 
     let result = null;
@@ -251,8 +252,12 @@ router.post('/generate', protect, async (req, res) => {
     return res.json({ operations });
   } catch (error) {
     console.error('💥 Gemini Generation Error:', error.message || error);
+    const rawMsg = error.message || '';
+    const friendlyMessage = /API key not valid|API_KEY_INVALID|UNAUTHENTICATED|401|403/i.test(rawMsg)
+      ? 'Invalid GEMINI_API_KEY in server/.env. Generate a standard Gemini API key (starts with "AIza...") from Google AI Studio (aistudio.google.com/apikey) and restart the server.'
+      : rawMsg || 'Failed to generate diagram with AI';
     return res.status(500).json({
-      message: error.message || 'Failed to generate diagram with AI',
+      message: friendlyMessage,
     });
   }
 });

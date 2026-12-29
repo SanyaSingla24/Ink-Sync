@@ -3,7 +3,7 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import {
   PenTool, LogOut, Copy, Check, Users, Wifi, WifiOff, Loader2,
   AlertCircle, Hourglass, ShieldX, UserPlus, Crown, Lock, Unlock,
-  MessageSquare, LayoutTemplate, Save, Sparkles, Video
+  MessageSquare, LayoutTemplate, Save, Sparkles, Video, Monitor
 } from 'lucide-react';
 import { joinRoom } from '../services/roomService';
 import { requestAccess } from '../services/accessService';
@@ -44,6 +44,7 @@ const Room = () => {
   const [showAIPrompt, setShowAIPrompt] = useState(false);
   const [showVideo, setShowVideo] = useState(false);
   const [autoOpenPreJoin, setAutoOpenPreJoin] = useState(false);
+  const [hideRemoteScreenShare, setHideRemoteScreenShare] = useState(false);
 
   const sendRef = useRef({});
   const canvasRef = useRef(null);
@@ -76,6 +77,7 @@ const Room = () => {
     onUndo: (id) => sendRef.current.undo?.(id),
     onReorder: (ids) => sendRef.current.reorder?.(ids),
     onCursorMove: (data) => sendRef.current.cursorMove?.(data),
+    onLaserMove: (data) => sendRef.current.laserMove?.(data),
   });
 
   canvasRef.current = canvasHook;
@@ -107,6 +109,13 @@ const Room = () => {
   useEffect(() => {
     if (isCreator && pendingRequests.length > 0) setShowRequests(true);
   }, [pendingRequests.length, isCreator]);
+
+  // Reset dismissed screen share state whenever a new screen share starts
+  useEffect(() => {
+    if (webrtc.remoteScreenStream) {
+      setHideRemoteScreenShare(false);
+    }
+  }, [webrtc.remoteScreenStream]);
 
   const copyId = async () => {
     try {
@@ -519,6 +528,7 @@ const Room = () => {
             isCreator={isCreator}
             hardMutedUserIds={hardMutedUserIds}
             videoUsers={videoUsers}
+            screenShareInfo={screenShareInfo}
             initialOpenPreJoin={autoOpenPreJoin}
             onClose={() => {
               setShowVideo(false);
@@ -545,7 +555,7 @@ const Room = () => {
       )}
 
       {/* Screen Share Floating Window (Draggable & Resizable) */}
-      {(webrtc.isScreenSharing || webrtc.remoteScreenStream) && (
+      {(webrtc.isScreenSharing || (webrtc.remoteScreenStream && !hideRemoteScreenShare)) && (
         <ScreenShareOverlay
           stream={webrtc.isScreenSharing ? webrtc.screenStream : webrtc.remoteScreenStream}
           sharerName={webrtc.isScreenSharing ? 'You' : (screenShareInfo?.userName || webrtc.screenShareUser?.userName || 'Participant')}
@@ -554,9 +564,22 @@ const Room = () => {
           onClose={() => {
             if (webrtc.isScreenSharing) {
               webrtc.stopScreenShare();
+            } else {
+              setHideRemoteScreenShare(true);
             }
           }}
         />
+      )}
+
+      {/* Compact chip to bring back a dismissed remote screen share */}
+      {!webrtc.isScreenSharing && webrtc.remoteScreenStream && hideRemoteScreenShare && (
+        <button
+          onClick={() => setHideRemoteScreenShare(false)}
+          className="fixed bottom-4 left-4 z-40 inline-flex items-center gap-2 px-3 py-2 bg-slate-900/95 hover:bg-slate-800 text-white text-xs font-medium rounded-xl border border-indigo-500/40 shadow-xl transition"
+        >
+          <Monitor className="w-3.5 h-3.5 text-indigo-400" />
+          View {screenShareInfo?.userName || webrtc.screenShareUser?.userName || 'shared'} screen
+        </button>
       )}
 
       {/* OVERLAYS */}

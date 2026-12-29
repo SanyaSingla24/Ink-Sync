@@ -19,11 +19,11 @@ const Whiteboard = ({ canvas, roomName, cursors = {}, userId, isReadOnly = false
     color, setColor,
     lineWidth, setLineWidth,
     fill, setFill,
-    zoomPct, zoomIn, zoomOut, resetView, fitContent,
+    zoomPct, zoomIn, zoomOut, resetView, fitContent, scrollToNewSheet,
     gridMode, cycleGrid,
     selection, setSelection,
     textDraft, commitText, cancelText,
-    undo, redo, clear, deleteSelected,
+    undo, redo, canUndo, canRedo, clear, deleteSelected,
     copySelection, pasteClipboard, duplicateSelection, selectAll,
     bringToFront, sendToBack, toggleLock,
     hitTestAt, getOperations,
@@ -71,7 +71,7 @@ const Whiteboard = ({ canvas, roomName, cursors = {}, userId, isReadOnly = false
       else if ((e.key === 'Delete' || e.key === 'Backspace') && selection.length) { e.preventDefault(); deleteSelected(); }
       else if (e.key === 'Escape') { setMenu(null); setTool('select'); }
       else if (!ctrl) {
-        const toolShortcuts = { v: 'select', h: 'hand', p: 'pen', e: 'eraser', t: 'text', s: 'sticky' };
+        const toolShortcuts = { v: 'select', h: 'hand', p: 'pen', e: 'eraser', l: 'laser', t: 'text', s: 'sticky' };
         if (toolShortcuts[key]) setTool(toolShortcuts[key]);
       }
     };
@@ -147,17 +147,18 @@ const Whiteboard = ({ canvas, roomName, cursors = {}, userId, isReadOnly = false
         { label: 'Select all', shortcut: 'Ctrl+A', action: selectAll },
       ];
 
-  const cursorClass =
-    spaceHeld || tool === 'hand' ? 'cursor-grab' :
-    tool === 'text' ? 'cursor-text' :
-    tool === 'select' ? (resizeCursor && resizeCursor !== 'default' ? `cursor-${resizeCursor}` : 'cursor-default') :
-    'cursor-crosshair';
+  const canvasCursor =
+    spaceHeld || tool === 'hand' ? 'grab' :
+    tool === 'text' ? 'text' :
+    tool === 'select' ? (resizeCursor || 'default') :
+    'crosshair';
 
   return (
     <div ref={containerRef} className="relative w-full h-full overflow-hidden bg-white">
       <canvas
         ref={canvasRef}
-        className={`absolute inset-0 touch-none ${cursorClass}`}
+        className="absolute inset-0 touch-none"
+        style={{ cursor: canvasCursor }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
@@ -171,7 +172,7 @@ const Whiteboard = ({ canvas, roomName, cursors = {}, userId, isReadOnly = false
         color={color} setColor={setColor}
         lineWidth={lineWidth} setLineWidth={setLineWidth}
         fill={fill} setFill={setFill}
-        onUndo={undo} onRedo={redo} onClear={clear}
+        onUndo={undo} onRedo={redo} canUndo={canUndo} canRedo={canRedo} onClear={clear}
         onDeleteSelected={deleteSelected}
         hasSelection={selection.length > 0}
         isReadOnly={isReadOnly}
@@ -182,6 +183,7 @@ const Whiteboard = ({ canvas, roomName, cursors = {}, userId, isReadOnly = false
         zoomPct={zoomPct}
         onZoomIn={zoomIn} onZoomOut={zoomOut}
         onResetView={resetView} onFitContent={fitContent}
+        onNewSheet={scrollToNewSheet}
         gridMode={gridMode} onCycleGrid={cycleGrid}
         onExport={handleExport}
       />

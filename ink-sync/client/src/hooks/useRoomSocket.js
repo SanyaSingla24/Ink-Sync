@@ -38,8 +38,9 @@ const useRoomSocket = ({ roomId, user, canvas, canvasRef: externalCanvasRef, sen
       undo: (operationId) => socket.emit('board:undo', { roomId, operationId }),
       reorder: (ids) => socket.emit('board:reorder', { roomId, ids }),
       cursorMove: (data) => socket.emit('cursor:move', { ...data, roomId }),
+      laserMove: (data) => socket.emit('laser:move', { ...data, roomId }),
       toggleBoardLock: (locked) => socket.emit('board:lock-toggle', { roomId, isLocked: locked }),
-      approveAccess: (targetUserId, targetUserName) => 
+      approveAccess: (targetUserId, targetUserName) =>
         socket.emit('approve-access', { roomId, targetUserId, targetUserName }),
       removeUser: (targetUserId) => socket.emit('remove-user', { roomId, targetUserId }),
       sendMessage: (message, recipientId) => socket.emit('chat:send', { roomId, userId: user.id, message, recipientId }),
@@ -60,10 +61,10 @@ const useRoomSocket = ({ roomId, user, canvas, canvasRef: externalCanvasRef, sen
       });
     };
 
-    const onConnect = () => { 
-      setConnection('connected'); 
+    const onConnect = () => {
+      setConnection('connected');
       setAccessStatus('pending');
-      joinAndSync(); 
+      joinAndSync();
     };
     const onDisconnect = () => setConnection('disconnected');
     const onJoinError = ({ message, status }) => {
@@ -113,9 +114,12 @@ const useRoomSocket = ({ roomId, user, canvas, canvasRef: externalCanvasRef, sen
     const onDelete = ({ ids }) => getCanvas()?.applyRemoteDelete(ids);
     const onUndo = ({ operationId }) => getCanvas()?.applyRemoteUndo(operationId);
     const onReorder = ({ ids }) => getCanvas()?.applyRemoteReorder(ids);
-    
+
     const onCursorMove = ({ userId, userName, x, y }) => {
       setCursors(prev => ({ ...prev, [userId]: { userName, x, y, lastUpdate: Date.now() } }));
+    };
+    const onLaserMove = (data) => {
+      getCanvas()?.addRemoteLaserPoint?.(data);
     };
 
     // Video call events
@@ -165,6 +169,7 @@ const useRoomSocket = ({ roomId, user, canvas, canvasRef: externalCanvasRef, sen
     socket.on('board:undo', onUndo);
     socket.on('board:reorder', onReorder);
     socket.on('cursor:move', onCursorMove);
+    socket.on('laser:move', onLaserMove);
     socket.on('chat:message', onChatMessage);
 
     // Video call event listeners
@@ -214,8 +219,9 @@ const useRoomSocket = ({ roomId, user, canvas, canvasRef: externalCanvasRef, sen
       socket.off('board:undo', onUndo);
       socket.off('board:reorder', onReorder);
       socket.off('cursor:move', onCursorMove);
+      socket.off('laser:move', onLaserMove);
       socket.off('chat:message', onChatMessage);
-       socket.off('chat:deleted', onChatDeleted);
+      socket.off('chat:deleted', onChatDeleted);
       // Video call cleanup
       socket.off('video:call-started-prompt', onCallStartedPrompt);
       socket.off('video:user-joined', onVideoUserJoined);
@@ -227,10 +233,10 @@ const useRoomSocket = ({ roomId, user, canvas, canvasRef: externalCanvasRef, sen
     };
   }, [roomId, user.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  return { 
-    connection, 
+  return {
+    connection,
     accessStatus,
-    participants, 
+    participants,
     pendingRequests,
     isCreator,
     isBoardLocked,
@@ -246,4 +252,4 @@ const useRoomSocket = ({ roomId, user, canvas, canvasRef: externalCanvasRef, sen
   };
 };
 
-export default useRoomSocket;
+export default useRoomSocket;

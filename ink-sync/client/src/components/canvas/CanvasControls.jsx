@@ -1,4 +1,4 @@
-import { ZoomIn, ZoomOut, Maximize, Maximize2, LayoutGrid } from 'lucide-react';
+import { ZoomIn, ZoomOut, Maximize, Maximize2, LayoutGrid, ArrowDownToLine } from 'lucide-react';
 
 const CtrlButton = ({ title, onClick, children }) => (
   <button onClick={onClick} title={title} aria-label={title}
@@ -7,8 +7,10 @@ const CtrlButton = ({ title, onClick, children }) => (
   </button>
 );
 
-const CanvasControls = ({ zoomPct, onZoomIn, onZoomOut, onResetView, onFitContent, gridMode, onCycleGrid, onExport }) => (
+const CanvasControls = ({ zoomPct, onZoomIn, onZoomOut, onResetView, onFitContent, onNewSheet, gridMode, onCycleGrid, onExport }) => (
   <div className="absolute bottom-4 right-4 flex items-center gap-0.5 bg-white rounded-xl shadow-lg border border-slate-200 px-2 py-1.5 z-10">
+    <CtrlButton title="Scroll to fresh blank area below (keeps older work intact)" onClick={onNewSheet}><ArrowDownToLine className="w-4 h-4" /></CtrlButton>
+    <div className="w-px h-6 bg-slate-200 mx-1" />
     <CtrlButton title={`Background: ${gridMode} (click to change)`} onClick={onCycleGrid}><LayoutGrid className="w-4 h-4" /></CtrlButton>
     <div className="w-px h-6 bg-slate-200 mx-1" />
     <CtrlButton title="Zoom out" onClick={onZoomOut}><ZoomOut className="w-4 h-4" /></CtrlButton>

@@ -245,8 +245,8 @@ export const drawGrid = (ctx, dpr, w, h, cam, mode) => {
   ctx.restore();
 };
 
-// ---------- BOUNDS (axis-aligned bounding box, respects rotation) ----------
-export const getOpBounds = (op) => {
+// ---------- BOUNDS (unrotated local space, for transforms/selection) ----------
+export const getLocalBounds = (op) => {
   let points = [];
 
   if (op.type === 'sticky') {
@@ -275,23 +275,37 @@ export const getOpBounds = (op) => {
     return { minX: 0, minY: 0, maxX: 0, maxY: 0 };
   }
 
-  // If rotated, compute AABB of rotated points
-  const rotation = op.rotation || 0;
-  if (rotation) {
-    let cx = 0, cy = 0;
-    for (const p of points) { cx += p.x; cy += p.y; }
-    cx /= points.length; cy /= points.length;
-    const cos = Math.cos(rotation), sin = Math.sin(rotation);
-    points = points.map((p) => {
-      const dx = p.x - cx, dy = p.y - cy;
-      return { x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos };
-    });
-  }
-
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const p of points) {
     minX = Math.min(minX, p.x); minY = Math.min(minY, p.y);
     maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y);
+  }
+  return { minX, minY, maxX, maxY };
+};
+
+// ---------- BOUNDS (axis-aligned bounding box, respects rotation) ----------
+export const getOpBounds = (op) => {
+  const local = getLocalBounds(op);
+  const rotation = op.rotation || 0;
+  if (!rotation) return local;
+
+  const corners = [
+    { x: local.minX, y: local.minY },
+    { x: local.maxX, y: local.minY },
+    { x: local.minX, y: local.maxY },
+    { x: local.maxX, y: local.maxY },
+  ];
+  const cx = (local.minX + local.maxX) / 2;
+  const cy = (local.minY + local.maxY) / 2;
+  const cos = Math.cos(rotation), sin = Math.sin(rotation);
+
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const p of corners) {
+    const dx = p.x - cx, dy = p.y - cy;
+    const rx = cx + dx * cos - dy * sin;
+    const ry = cy + dx * sin + dy * cos;
+    minX = Math.min(minX, rx); minY = Math.min(minY, ry);
+    maxX = Math.max(maxX, rx); maxY = Math.max(maxY, ry);
   }
   return { minX, minY, maxX, maxY };
 };
@@ -326,7 +340,7 @@ export const hitTest = (op, point) => {
   }
 
   if (op.type === 'sticky' || op.type === 'text') {
-    return boundsHit(getOpBounds(op), testPoint, threshold);
+    return boundsHit(getLocalBounds(op), testPoint, threshold);
   }
 
   if (op.type === 'shape') {
@@ -341,7 +355,7 @@ export const hitTest = (op, point) => {
     if (op.tool === 'line' || op.tool === 'arrow') {
       return pointToSegmentDistance(testPoint.x, testPoint.y, start.x, start.y, end.x, end.y) < threshold;
     }
-    return boundsHit(getOpBounds(op), testPoint, threshold);
+    return boundsHit(getLocalBounds(op), testPoint, threshold);
   }
 
   for (let i = 0; i < op.points.length - 1; i++) {

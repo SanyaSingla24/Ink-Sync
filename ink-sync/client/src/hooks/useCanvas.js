@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import {
   createOperation, drawOperation, drawGrid, screenToWorld, generateId,
-  findHitOperation, getOpBounds, translateOp, cloneOp, drawRemoteCursor, getCenter,
+  findHitOperation, getOpBounds, getLocalBounds, translateOp, cloneOp, drawRemoteCursor, getCenter,
 } from '../utils/drawingUtils';
 import {
   drawSelection, drawMarquee, getHandleAtPoint, snapshotOp, applyResize,
@@ -15,7 +15,7 @@ const CONTINUOUS_TOOLS = ['pen', 'eraser', 'hand'];
 const useCanvas = ({
   userId, roomId, isReadOnly = false, isCreator = false,
   onOperationComplete, onOperationUpdate, onLiveOperation,
-  onDelete, onUndo, onReorder, onCursorMove,
+  onDelete, onUndo, onReorder, onCursorMove, onLaserMove,
 }) => {
   const containerRef = useRef(null);
   const canvasRef = useRef(null);
@@ -26,7 +26,9 @@ const useCanvas = ({
   const remoteCursorsRef = useRef({});
 
   const activeOpRef = useRef(null);
+  const undoStackRef = useRef([]);
   const redoStackRef = useRef([]);
+  const dragSnapshotsRef = useRef([]);
   const clipboardRef = useRef([]);
   const selectionRef = useRef([]);
 
@@ -45,6 +47,10 @@ const useCanvas = ({
   const spaceHeldRef = useRef(false);
   const liveLastRef = useRef(0);
   const cursorLastRef = useRef(0);
+  const laserLastRef = useRef(0);
+  // Map<userId, Array<{ x, y, t }>> for ephemeral glowing laser trails
+  const laserTrailsRef = useRef(new Map());
+  const isLaserActiveRef = useRef(false);
 
   const cameraRef = useRef({ x: 0, y: 0, zoom: 1 });
   const rafRef = useRef(null);
@@ -59,6 +65,25 @@ const useCanvas = ({
   const [selection, setSelectionState] = useState([]);
   const [textDraft, setTextDraft] = useState(null);
   const [spaceHeld, setSpaceHeld] = useState(false);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+
+  const deepCloneOp = (op) => ({
+    ...op,
+    points: Array.isArray(op.points) ? op.points.map((p) => ({ ...p })) : [],
+  });
+
+  const syncHistoryFlags = useCallback(() => {
+    setCanUndo(undoStackRef.current.length > 0);
+    setCanRedo(redoStackRef.current.length > 0);
+  }, []);
+
+  const pushHistory = useCallback((entry) => {
+    undoStackRef.current.push(entry);
+    if (undoStackRef.current.length > 100) undoStackRef.current.shift();
+    redoStackRef.current = [];
+    syncHistoryFlags();
+  }, [syncHistoryFlags]);
 
   const getResizeCursor = (handle, rotation) => {
     const baseAngles = {
@@ -124,6 +149,63 @@ const useCanvas = ({
         }
       }
     } catch (err) { console.warn('Cursor draw error:', err.message); }
+
+    // Draw ephemeral glowing laser trails (local + remote)
+    const now = Date.now();
+    const LASER_TTL = 700; // ms until trail fully fades
+    let hasLiveLaser = false;
+    setWorld();
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const [uid, points] of laserTrailsRef.current.entries()) {
+      const fresh = points.filter((p) => now - p.t < LASER_TTL);
+      if (fresh.length === 0) {
+        laserTrailsRef.current.delete(uid);
+        continue;
+      }
+      laserTrailsRef.current.set(uid, fresh);
+      hasLiveLaser = true;
+
+      for (let i = 1; i < fresh.length; i++) {
+        const prev = fresh[i - 1];
+        const curr = fresh[i];
+        const age = (now - curr.t) / LASER_TTL;
+        const alpha = Math.max(0, 1 - age);
+        const width = (6 * alpha + 1.5) / cameraRef.current.zoom;
+        ctx.strokeStyle = `rgba(239, 68, 68, ${alpha * 0.9})`;
+        ctx.lineWidth = width;
+        ctx.shadowColor = 'rgba(239, 68, 68, 0.8)';
+        ctx.shadowBlur = 10;
+        ctx.beginPath();
+        ctx.moveTo(prev.x, prev.y);
+        ctx.lineTo(curr.x, curr.y);
+        ctx.stroke();
+      }
+
+      const head = fresh[fresh.length - 1];
+      const headAlpha = Math.max(0, 1 - (now - head.t) / LASER_TTL);
+      const r = 5 / cameraRef.current.zoom;
+      ctx.shadowColor = 'rgba(239, 68, 68, 1)';
+      ctx.shadowBlur = 14;
+      ctx.fillStyle = `rgba(255, 255, 255, ${headAlpha})`;
+      ctx.beginPath();
+      ctx.arc(head.x, head.y, r * 0.55, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = `rgba(239, 68, 68, ${headAlpha})`;
+      ctx.lineWidth = 2.5 / cameraRef.current.zoom;
+      ctx.beginPath();
+      ctx.arc(head.x, head.y, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    if (hasLiveLaser && !rafRef.current) {
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = null;
+        redraw();
+      });
+    }
   }, [gridMode, userId]);
 
   const scheduleRedraw = useCallback(() => {
@@ -172,8 +254,17 @@ const useCanvas = ({
 
     const onWheel = (e) => {
       e.preventDefault();
-      const rect = canvas.getBoundingClientRect();
-      zoomAt({ x: e.clientX - rect.left, y: e.clientY - rect.top }, e.deltaY < 0 ? 1.1 : 0.9);
+      if (e.ctrlKey || e.metaKey) {
+        // Ctrl/Cmd + Wheel or trackpad pinch -> Zoom anchored at cursor
+        const rect = canvas.getBoundingClientRect();
+        zoomAt({ x: e.clientX - rect.left, y: e.clientY - rect.top }, e.deltaY < 0 ? 1.1 : 0.9);
+      } else {
+        // Normal scroll -> Pan/scroll the sheet naturally (clamped so you can't go above the starting sheet)
+        const cam = cameraRef.current;
+        cam.x -= e.deltaX;
+        cam.y = Math.min(0, cam.y - e.deltaY);
+        scheduleRedraw();
+      }
     };
     canvas.addEventListener('wheel', onWheel, { passive: false });
     return () => { observer.disconnect(); canvas.removeEventListener('wheel', onWheel); };
@@ -204,6 +295,19 @@ const useCanvas = ({
       };
       setZoomPct(Math.round(zoom * 100));
     } else resetView();
+    scheduleRedraw();
+  };
+
+  const scrollToNewSheet = () => {
+    const ops = operationsRef.current.filter((op) => op.type !== 'clear');
+    if (!ops.length) {
+      resetView();
+      return;
+    }
+    const b = opsBounds(ops);
+    const cam = cameraRef.current;
+    const padding = 80; // Fresh breathing room below the older content
+    cam.y = Math.min(0, padding - b.maxY * cam.zoom);
     scheduleRedraw();
   };
 
@@ -284,6 +388,19 @@ const useCanvas = ({
 
     const point = getWorldPoint(e);
     broadcastCursor(point);
+
+    // Laser pointer works non-destructively (even without modifying the board)
+    if (tool === 'laser') {
+      canvasRef.current.setPointerCapture(e.pointerId);
+      isLaserActiveRef.current = true;
+      const pts = laserTrailsRef.current.get(userId) || [];
+      pts.push({ x: point.x, y: point.y, t: Date.now() });
+      laserTrailsRef.current.set(userId, pts);
+      onLaserMove?.({ x: point.x, y: point.y, active: true });
+      scheduleRedraw();
+      return;
+    }
+
     if (isReadOnly && !isCreator) return;
 
     if (tool === 'select') {
@@ -300,6 +417,7 @@ const useCanvas = ({
             op: selOp,
             startAngle: Math.atan2(point.y - c.y, point.x - c.x),
             startRotation: selOp.rotation || 0,
+            before: deepCloneOp(selOp),
           };
           return;
         }
@@ -308,8 +426,9 @@ const useCanvas = ({
           resizeRef.current = {
             op: selOp,
             handle,
-            startBounds: getOpBounds(selOp),
+            startBounds: getLocalBounds(selOp),
             snapshot: snapshotOp(selOp),
+            before: deepCloneOp(selOp),
           };
           return;
         }
@@ -331,6 +450,9 @@ const useCanvas = ({
           isDraggingRef.current = true;
           dragConfirmedRef.current = false;
           dragStartRef.current = point;
+          dragSnapshotsRef.current = selectionRef.current
+            .filter((op) => !op.locked)
+            .map((op) => deepCloneOp(op));
         }
       } else {
         if (!e.shiftKey) setSelection([]);
@@ -358,6 +480,7 @@ const useCanvas = ({
         userId, roomId, text: '', bg: color, width: 160, height: 160, fontSize: 16,
       });
       operationsRef.current.push(op);
+      pushHistory({ kind: 'add', ops: [deepCloneOp(op)] });
       onOperationComplete?.(op);
       setSelection([op]);
       const rect = canvasRef.current.getBoundingClientRect();
@@ -384,7 +507,7 @@ const useCanvas = ({
     if (isPanningRef.current) {
       const s = panStartRef.current;
       cameraRef.current.x = s.camX + (e.clientX - s.clientX);
-      cameraRef.current.y = s.camY + (e.clientY - s.clientY);
+      cameraRef.current.y = Math.min(0, s.camY + (e.clientY - s.clientY));
       scheduleRedraw();
       return;
     }
@@ -420,6 +543,20 @@ const useCanvas = ({
       }
       selectionRef.current.forEach((op) => { if (!op.locked) translateOp(op, dx, dy); });
       dragStartRef.current = point;
+      scheduleRedraw();
+      return;
+    }
+
+    if (isLaserActiveRef.current && tool === 'laser') {
+      const now = Date.now();
+      const pts = laserTrailsRef.current.get(userId) || [];
+      pts.push({ x: point.x, y: point.y, t: now });
+      if (pts.length > 60) pts.shift();
+      laserTrailsRef.current.set(userId, pts);
+      if (now - laserLastRef.current > 24) {
+        laserLastRef.current = now;
+        onLaserMove?.({ x: point.x, y: point.y, active: true });
+      }
       scheduleRedraw();
       return;
     }
@@ -478,25 +615,47 @@ const useCanvas = ({
 
   const onPointerUp = () => {
     if (isPanningRef.current) { isPanningRef.current = false; return; }
+    if (isLaserActiveRef.current) {
+      isLaserActiveRef.current = false;
+      onLaserMove?.({ active: false });
+      return;
+    }
 
     if (rotateRef.current) {
-      const { op } = rotateRef.current;
+      const { op, before } = rotateRef.current;
       rotateRef.current = null;
+      if ((before.rotation || 0) !== (op.rotation || 0)) {
+        pushHistory({ kind: 'update', items: [{ before, after: deepCloneOp(op) }] });
+      }
       onOperationUpdate?.(op);
       scheduleRedraw();
       return;
     }
     if (resizeRef.current) {
-      const { op } = resizeRef.current;
+      const { op, before } = resizeRef.current;
       resizeRef.current = null;
+      pushHistory({ kind: 'update', items: [{ before, after: deepCloneOp(op) }] });
       onOperationUpdate?.(op);
       scheduleRedraw();
       return;
     }
     if (isDraggingRef.current) {
       isDraggingRef.current = false;
+      const moved = dragConfirmedRef.current;
       dragConfirmedRef.current = false;
-      selectionRef.current.forEach((op) => { if (!op.locked) onOperationUpdate?.(op); });
+      const beforeList = dragSnapshotsRef.current;
+      dragSnapshotsRef.current = [];
+      if (moved) {
+        const items = [];
+        selectionRef.current.forEach((op) => {
+          if (!op.locked) {
+            const before = beforeList.find((b) => b.operationId === op.operationId);
+            if (before) items.push({ before, after: deepCloneOp(op) });
+            onOperationUpdate?.(op);
+          }
+        });
+        if (items.length) pushHistory({ kind: 'update', items });
+      }
       scheduleRedraw();
       return;
     }
@@ -526,12 +685,10 @@ const useCanvas = ({
     }
 
     operationsRef.current.push(op);
-    redoStackRef.current = [];
+    pushHistory({ kind: 'add', ops: [deepCloneOp(op)] });
     onOperationComplete?.(op);
 
-    if (CONTINUOUS_TOOLS.includes(op.tool)) {
-      if (op.tool === 'pen') setSelection([op]);
-    } else {
+    if (!CONTINUOUS_TOOLS.includes(op.tool)) {
       setSelection([op]);
       setTool('select');
     }
@@ -558,14 +715,22 @@ const useCanvas = ({
 
     if (textDraft.editingOpId) {
       const op = operationsRef.current.find((o) => o.operationId === textDraft.editingOpId);
-      if (op) { op.text = text; onOperationUpdate?.(op); createdOp = op; }
+      if (op) {
+        if (op.text !== text) {
+          const before = deepCloneOp(op);
+          op.text = text;
+          pushHistory({ kind: 'update', items: [{ before, after: deepCloneOp(op) }] });
+          onOperationUpdate?.(op);
+        }
+        createdOp = op;
+      }
     } else if (textDraft.targetType === 'sticky') {
       const op = createOperation({
         type: 'sticky', tool: 'sticky', points: [textDraft.world], color: '#1e293b', lineWidth: 2,
         userId, roomId, text, bg: color, width: 160, height: 160, fontSize: 16,
       });
       operationsRef.current.push(op);
-      redoStackRef.current = [];
+      pushHistory({ kind: 'add', ops: [deepCloneOp(op)] });
       onOperationComplete?.(op);
       createdOp = op;
     } else if (text.trim()) {
@@ -574,7 +739,7 @@ const useCanvas = ({
         fontSize: Math.max(14, lineWidth * 4), text: text.trim(), userId, roomId,
       });
       operationsRef.current.push(op);
-      redoStackRef.current = [];
+      pushHistory({ kind: 'add', ops: [deepCloneOp(op)] });
       onOperationComplete?.(op);
       createdOp = op;
     }
@@ -586,34 +751,81 @@ const useCanvas = ({
 
   const undo = () => {
     if (isReadOnly && !isCreator) return null;
-    const ops = operationsRef.current;
-    for (let i = ops.length - 1; i >= 0; i--) {
-      if ((isCreator || ops[i].userId === userId) && ops[i].type !== 'clear') {
-        const [removed] = ops.splice(i, 1);
-        redoStackRef.current.push(removed);
-        if (selectionRef.current.includes(removed)) {
-          setSelection(selectionRef.current.filter((op) => op !== removed));
+    const entry = undoStackRef.current.pop();
+    if (!entry) return null;
+
+    if (entry.kind === 'add') {
+      const ids = entry.ops.map((o) => o.operationId);
+      operationsRef.current = operationsRef.current.filter((op) => !ids.includes(op.operationId));
+      setSelection(selectionRef.current.filter((op) => !ids.includes(op.operationId)));
+      ids.forEach((id) => onUndo?.(id));
+    } else if (entry.kind === 'delete') {
+      entry.ops.forEach((snap) => {
+        const restored = deepCloneOp(snap);
+        if (!operationsRef.current.some((o) => o.operationId === restored.operationId)) {
+          operationsRef.current.push(restored);
         }
-        onUndo?.(removed.operationId);
-        scheduleRedraw();
-        return removed;
-      }
+        onOperationComplete?.(restored);
+      });
+    } else if (entry.kind === 'update') {
+      entry.items.forEach(({ before }) => {
+        const restored = deepCloneOp(before);
+        const existing = operationsRef.current.find((o) => o.operationId === restored.operationId);
+        if (existing) {
+          Object.assign(existing, restored);
+        } else {
+          operationsRef.current.push(restored);
+        }
+        onOperationUpdate?.(restored);
+      });
     }
-    return null;
+
+    redoStackRef.current.push(entry);
+    syncHistoryFlags();
+    scheduleRedraw();
+    return entry;
   };
   const redo = () => {
     if (isReadOnly && !isCreator) return null;
-    const op = redoStackRef.current.pop();
-    if (!op) return null;
-    operationsRef.current.push(op);
-    onOperationComplete?.(op);
+    const entry = redoStackRef.current.pop();
+    if (!entry) return null;
+
+    if (entry.kind === 'add') {
+      entry.ops.forEach((snap) => {
+        const restored = deepCloneOp(snap);
+        if (!operationsRef.current.some((o) => o.operationId === restored.operationId)) {
+          operationsRef.current.push(restored);
+        }
+        onOperationComplete?.(restored);
+      });
+    } else if (entry.kind === 'delete') {
+      const ids = entry.ops.map((o) => o.operationId);
+      operationsRef.current = operationsRef.current.filter((op) => !ids.includes(op.operationId));
+      setSelection(selectionRef.current.filter((op) => !ids.includes(op.operationId)));
+      onDelete?.(ids);
+    } else if (entry.kind === 'update') {
+      entry.items.forEach(({ after }) => {
+        const restored = deepCloneOp(after);
+        const existing = operationsRef.current.find((o) => o.operationId === restored.operationId);
+        if (existing) {
+          Object.assign(existing, restored);
+        } else {
+          operationsRef.current.push(restored);
+        }
+        onOperationUpdate?.(restored);
+      });
+    }
+
+    undoStackRef.current.push(entry);
+    syncHistoryFlags();
     scheduleRedraw();
-    return op;
+    return entry;
   };
   const clear = () => {
     if (isReadOnly && !isCreator) return null;
     const op = { operationId: generateId(), userId, roomId, type: 'clear', timestamp: Date.now() };
     operationsRef.current.push(op);
+    pushHistory({ kind: 'add', ops: [deepCloneOp(op)] });
     setSelection([]);
     onOperationComplete?.(op);
     scheduleRedraw();
@@ -623,6 +835,7 @@ const useCanvas = ({
     if (isReadOnly && !isCreator) return [];
     const doomed = selectionRef.current.filter((op) => !op.locked);
     if (!doomed.length) return [];
+    pushHistory({ kind: 'delete', ops: doomed.map((op) => deepCloneOp(op)) });
     operationsRef.current = operationsRef.current.filter((op) => !doomed.includes(op));
     setSelection([]);
     onDelete?.(doomed.map((op) => op.operationId));
@@ -632,7 +845,7 @@ const useCanvas = ({
   const insertClones = (source) => {
     const clones = source.map((op) => cloneOp(op, userId));
     operationsRef.current.push(...clones);
-    redoStackRef.current = [];
+    pushHistory({ kind: 'add', ops: clones.map((c) => deepCloneOp(c)) });
     clones.forEach((c) => onOperationComplete?.(c));
     setSelection(clones);
     scheduleRedraw();
@@ -702,6 +915,15 @@ const useCanvas = ({
     remoteCursorsRef.current = cursors || {};
     scheduleRedraw();
   };
+  const addRemoteLaserPoint = ({ userId: uid, x, y, active = true }) => {
+    if (!uid || uid === userId) return;
+    if (!active || x === undefined || y === undefined) return;
+    const pts = laserTrailsRef.current.get(uid) || [];
+    pts.push({ x, y, t: Date.now() });
+    if (pts.length > 60) pts.shift();
+    laserTrailsRef.current.set(uid, pts);
+    scheduleRedraw();
+  };
   const loadOperations = (ops = []) => {
     operationsRef.current = Array.isArray(ops) ? ops : [];
     liveOpsRef.current.clear();
@@ -716,10 +938,10 @@ const useCanvas = ({
     containerRef, canvasRef,
     onPointerDown, onPointerMove, onPointerUp, onDoubleClick,
     tool, setTool, color, setColor, lineWidth, setLineWidth, fill, setFill,
-    zoomPct, zoomIn, zoomOut, resetView, fitContent,
+    zoomPct, zoomIn, zoomOut, resetView, fitContent, scrollToNewSheet,
     gridMode, cycleGrid,
     selection, setSelection, textDraft, commitText, cancelText,
-    undo, redo, clear, deleteSelected,
+    undo, redo, canUndo, canRedo, clear, deleteSelected,
     copySelection, pasteClipboard, duplicateSelection, selectAll,
     bringToFront, sendToBack, toggleLock,
     hitTestAt, getOperations,
@@ -728,7 +950,7 @@ const useCanvas = ({
     applyRemoteOperation, applyRemoteUpdate, applyRemoteDelete,
     applyRemoteUndo, applyRemoteReorder,
     applyLiveOperation, clearLiveOperation,
-    setRemoteCursors, loadOperations,
+    setRemoteCursors, addRemoteLaserPoint, loadOperations,
     initCanvas,
     setSpaceHeldState, spaceHeld,
     resizeCursor,

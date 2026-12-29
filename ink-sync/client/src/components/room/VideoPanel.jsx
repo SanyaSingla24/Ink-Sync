@@ -1,7 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import {
   X, Maximize2, Minimize2, Mic, MicOff, Video, VideoOff,
-  MonitorUp, PhoneOff, Phone, GripVertical, ChevronLeft, ChevronRight,
+  MonitorUp, PhoneOff, Phone, GripVertical,
   AlertTriangle
 } from 'lucide-react';
 import VideoTile from './VideoTile';
@@ -17,6 +17,7 @@ const VideoPanel = ({
   isCreator,
   hardMutedUserIds = [],
   videoUsers = [],
+  screenShareInfo = null,
   onClose,
   onHardMute,
   onUnmuteAllow,
@@ -24,12 +25,21 @@ const VideoPanel = ({
   initialOpenPreJoin = false,
 }) => {
   const {
-    localStream, remoteStreams = new Map(), micOn, camOn,
+    localStream, remoteStreams = new Map(), peerStates = new Map(), activeSpeakers = new Set(),
+    micOn, camOn,
     isInCall, isHardMuted, hardMuteMessage,
-    isScreenSharing,
+    isScreenSharing, screenShareUser,
     joinCall, leaveCall, toggleMic, toggleCam,
     startScreenShare, stopScreenShare,
   } = webrtc || {};
+
+  const activeSharer = screenShareInfo || screenShareUser;
+  const activeSharerId = typeof activeSharer === 'object' ? activeSharer?.userId : activeSharer;
+  const otherIsSharing = Boolean(activeSharerId && activeSharerId !== currentUserId);
+  const otherSharerName =
+    (typeof activeSharer === 'object' && activeSharer?.userName) ||
+    participants.find(p => p.userId === activeSharerId)?.userName ||
+    'Someone';
 
   // Check if call is already in progress by other users in the room
   const otherUsersInCall = (videoUsers || []).filter(id => id !== currentUserId);
@@ -45,6 +55,51 @@ const VideoPanel = ({
   }, [initialOpenPreJoin]);
   const [preJoinMic, setPreJoinMic] = useState(true);
   const [preJoinCam, setPreJoinCam] = useState(true);
+  const [pinnedUserId, setPinnedUserId] = useState(null);
+  const previewVideoRef = useRef(null);
+  const previewStreamRef = useRef(null);
+
+  const stopPreviewStream = useCallback(() => {
+    if (previewStreamRef.current) {
+      previewStreamRef.current.getTracks().forEach((t) => t.stop());
+      previewStreamRef.current = null;
+    }
+    if (previewVideoRef.current) {
+      previewVideoRef.current.srcObject = null;
+    }
+  }, []);
+
+  // Live pre-join camera preview (releases camera cleanly when toggled off, cancelled, or joining)
+  useEffect(() => {
+    if (!showPreJoin || !preJoinCam || isInCall) {
+      stopPreviewStream();
+      return;
+    }
+
+    let cancelled = false;
+    navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 320 }, height: { ideal: 240 }, frameRate: { ideal: 15 } },
+    })
+      .then((stream) => {
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        previewStreamRef.current = stream;
+        if (previewVideoRef.current) {
+          previewVideoRef.current.srcObject = stream;
+          previewVideoRef.current.play().catch(() => {});
+        }
+      })
+      .catch(() => {
+        // Silently fall back to avatar preview if webcam is locked or blocked
+      });
+
+    return () => {
+      cancelled = true;
+      stopPreviewStream();
+    };
+  }, [showPreJoin, preJoinCam, isInCall, stopPreviewStream]);
 
   // Panel resize state
   const [panelWidth, setPanelWidth] = useState(340);
@@ -83,12 +138,25 @@ const VideoPanel = ({
 
   // Join with pre-selected settings
   const handleJoin = async () => {
+    stopPreviewStream(); // Release preview camera before WebRTC acquires it
     await joinCall(preJoinMic, preJoinCam);
     setShowPreJoin(false);
     if (onStartCall && !isCallActive) {
       onStartCall();
     }
   };
+
+  const handleTogglePin = useCallback((uid) => {
+    setPinnedUserId((prev) => (prev === uid ? null : uid));
+  }, []);
+
+  const handleMuteAll = useCallback(() => {
+    remoteStreams.forEach((_, peerId) => {
+      if (!hardMutedUserIds.includes(peerId)) {
+        onHardMute?.(peerId);
+      }
+    });
+  }, [remoteStreams, hardMutedUserIds, onHardMute]);
 
   // Build video participants list
   const videoParticipants = [];
@@ -102,6 +170,8 @@ const VideoPanel = ({
       isCameraOff: !camOn,
       isCreator,
       isHardMuted: false,
+      isSpeaking: activeSpeakers.has(currentUserId),
+      connectionState: null,
     });
   }
 
@@ -117,8 +187,17 @@ const VideoPanel = ({
       isCameraOff: data.camOn === false,
       isCreator: participant?.isCreator || false,
       isHardMuted: hardMutedUserIds.includes(peerId),
+      isSpeaking: activeSpeakers.has(peerId),
+      connectionState: peerStates.get(peerId) || null,
     });
   });
+
+  const pinnedParticipant = pinnedUserId
+    ? videoParticipants.find((vp) => vp.id === pinnedUserId)
+    : null;
+  const unpinnedParticipants = pinnedParticipant
+    ? videoParticipants.filter((vp) => vp.id !== pinnedUserId)
+    : videoParticipants;
 
   return (
     <div
@@ -205,15 +284,27 @@ const VideoPanel = ({
             </button>
           </div>
         ) : showPreJoin ? (
-          /* Pre-join dialog — choose mic/cam */
-          <div className="flex flex-col items-center justify-center h-full gap-5 text-center px-4">
-            <div className="w-16 h-16 rounded-full bg-slate-800 border-2 border-slate-600 flex items-center justify-center">
-              <span className="text-2xl font-bold text-indigo-400">
-                {participants.find(p => p.userId === currentUserId)?.userName?.charAt(0)?.toUpperCase() || '?'}
-              </span>
+          /* Pre-join dialog — live camera preview + choose mic/cam */
+          <div className="flex flex-col items-center justify-center h-full gap-4 text-center px-4">
+            <div className="w-full max-w-[240px] aspect-video rounded-xl overflow-hidden bg-slate-800 border-2 border-slate-600 flex items-center justify-center shadow-lg">
+              {preJoinCam ? (
+                <video
+                  ref={previewVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="w-full h-full object-cover scale-x-[-1]"
+                />
+              ) : (
+                <div className="w-16 h-16 rounded-full bg-slate-700 border border-slate-500 flex items-center justify-center">
+                  <span className="text-2xl font-bold text-indigo-400">
+                    {participants.find(p => p.userId === currentUserId)?.userName?.charAt(0)?.toUpperCase() || '?'}
+                  </span>
+                </div>
+              )}
             </div>
 
-            <h4 className="text-white font-semibold text-sm">Choose your settings</h4>
+            <h4 className="text-white font-semibold text-sm">Check your audio & video</h4>
 
             <div className="flex gap-4">
               {/* Mic toggle */}
@@ -259,35 +350,62 @@ const VideoPanel = ({
             </div>
           </div>
         ) : (
-          /* In call — show video grid */
-          <div className={`grid gap-2 ${
-            isFullscreen
-              ? (videoParticipants.length <= 2 ? 'grid-cols-2' : videoParticipants.length <= 4 ? 'grid-cols-2' : 'grid-cols-3')
-              : (videoParticipants.length <= 1 ? 'grid-cols-1' : 'grid-cols-2')
-          }`}>
-            {videoParticipants.map((vp) => (
+          /* In call — show video grid (with optional pinned spotlight) */
+          <div className="flex flex-col gap-2">
+            {pinnedParticipant && (
               <VideoTile
-                key={vp.id}
-                stream={vp.stream}
-                userName={vp.userName}
-                isLocal={vp.isLocal}
-                isMuted={vp.isMuted}
-                isCameraOff={vp.isCameraOff}
-                isCreator={vp.isCreator}
-                isHardMuted={vp.isHardMuted}
+                key={pinnedParticipant.id}
+                stream={pinnedParticipant.stream}
+                userName={pinnedParticipant.userName}
+                isLocal={pinnedParticipant.isLocal}
+                isMuted={pinnedParticipant.isMuted}
+                isCameraOff={pinnedParticipant.isCameraOff}
+                isCreator={pinnedParticipant.isCreator}
+                isHardMuted={pinnedParticipant.isHardMuted}
                 isRoomCreator={isCreator}
-                userId={vp.id}
+                isSpeaking={pinnedParticipant.isSpeaking}
+                connectionState={pinnedParticipant.connectionState}
+                isPinned={true}
+                onTogglePin={handleTogglePin}
+                userId={pinnedParticipant.id}
                 onHardMute={onHardMute}
                 onUnmuteAllow={onUnmuteAllow}
               />
-            ))}
-
-            {videoParticipants.length === 0 && (
-              <div className="col-span-full flex flex-col items-center justify-center py-12 text-center">
-                <Video className="w-10 h-10 text-slate-600 mb-3" />
-                <p className="text-slate-500 text-sm">No one else is in the video call yet</p>
-              </div>
             )}
+
+            <div className={`grid gap-2 ${
+              isFullscreen
+                ? (unpinnedParticipants.length <= 2 ? 'grid-cols-2' : unpinnedParticipants.length <= 4 ? 'grid-cols-2' : 'grid-cols-3')
+                : (unpinnedParticipants.length <= 1 && !pinnedParticipant ? 'grid-cols-1' : 'grid-cols-2')
+            }`}>
+              {unpinnedParticipants.map((vp) => (
+                <VideoTile
+                  key={vp.id}
+                  stream={vp.stream}
+                  userName={vp.userName}
+                  isLocal={vp.isLocal}
+                  isMuted={vp.isMuted}
+                  isCameraOff={vp.isCameraOff}
+                  isCreator={vp.isCreator}
+                  isHardMuted={vp.isHardMuted}
+                  isRoomCreator={isCreator}
+                  isSpeaking={vp.isSpeaking}
+                  connectionState={vp.connectionState}
+                  isPinned={false}
+                  onTogglePin={handleTogglePin}
+                  userId={vp.id}
+                  onHardMute={onHardMute}
+                  onUnmuteAllow={onUnmuteAllow}
+                />
+              ))}
+
+              {videoParticipants.length === 0 && (
+                <div className="col-span-full flex flex-col items-center justify-center py-12 text-center">
+                  <Video className="w-10 h-10 text-slate-600 mb-3" />
+                  <p className="text-slate-500 text-sm">No one else is in the video call yet</p>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -331,15 +449,35 @@ const VideoPanel = ({
             {/* Screen share */}
             <button
               onClick={isScreenSharing ? stopScreenShare : startScreenShare}
+              disabled={!isScreenSharing && otherIsSharing}
               className={`p-2.5 rounded-xl transition-all ${
                 isScreenSharing
                   ? 'bg-indigo-600 text-white hover:bg-indigo-500 ring-2 ring-indigo-400/50'
-                  : 'bg-slate-700 text-white hover:bg-slate-600'
+                  : otherIsSharing
+                    ? 'bg-slate-800 text-slate-500 cursor-not-allowed opacity-60'
+                    : 'bg-slate-700 text-white hover:bg-slate-600'
               }`}
-              title={isScreenSharing ? 'Stop sharing' : 'Share screen'}
+              title={
+                isScreenSharing
+                  ? 'Stop sharing'
+                  : otherIsSharing
+                    ? `${otherSharerName} is already sharing their screen`
+                    : 'Share screen'
+              }
             >
               <MonitorUp className="w-4 h-4" />
             </button>
+
+            {/* Creator: Mute all */}
+            {isCreator && remoteStreams.size > 0 && (
+              <button
+                onClick={handleMuteAll}
+                className="px-2.5 py-2 bg-slate-700 hover:bg-amber-600 text-slate-200 hover:text-white text-[11px] font-medium rounded-xl transition-all"
+                title="Mute all participants"
+              >
+                Mute All
+              </button>
+            )}
 
             {/* Leave call */}
             <button
